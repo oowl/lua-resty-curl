@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   test:
-    name: OpenResty 1.27.1.2 (${{ matrix.build }}, HTTP/${{ matrix.protocol }})
+    name: OpenResty 1.27.1.2 (${{ matrix.build }}, HTTP/${{ matrix.protocol }})${{ matrix.sanitizers && ' + ASan/UBSan' || '' }}
     runs-on: ubuntu-24.04
     container: ${{ matrix.container }}
     defaults:
@@ -17,6 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        protocol: ['1.1', '2', '3']
+        sanitizers: [false, true]
         include:
           - build: release
             protocol: '1.1'
@@ -41,7 +43,7 @@ jobs:
             build-essential libcurl4-openssl-dev libpcre2-dev libssl-dev zlib1g-dev \
             libipc-run-perl liblist-moreutils-perl libtest-base-perl \
             libtest-longstring-perl libtext-diff-perl libwww-perl \
-            ca-certificates curl git openssl patch procps python3
+            ca-certificates curl git openssl patch procps python3 ${{ matrix.sanitizers && 'wrk' || '' }}
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -66,6 +68,7 @@ jobs:
       - name: Build OpenResty and ngx_http_resty_curl_module
         env:
           BUILD_TYPE: ${{ matrix.build }}
+          SANITIZERS: ${{ matrix.sanitizers }}
         run: |
           cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --location --retry 3 \
@@ -81,6 +84,13 @@ jobs:
           ./configure --prefix="$prefix" --with-http_ssl_module \
             --add-dynamic-module="$GITHUB_WORKSPACE" "${options[@]}"
           make -j2
+          if [[ "$SANITIZERS" == true ]]; then
+            nginx_make=(make -C build/nginx-1.27.1 -f objs/Makefile)
+            # Load ASan at process startup, before Nginx loads the instrumented module.
+            "${nginx_make[@]}" -W objs/src/core/nginx.o LINK='gcc -no-pie -fsanitize=address' objs/nginx
+            "${nginx_make[@]}" -B CC='gcc -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer' \
+              objs/ngx_http_resty_curl_module.so
+          fi
           make install
           mkdir -p "$prefix/site/lualib/resty"
           install -m 644 "$GITHUB_WORKSPACE"/.ci-deps/lua-resty-http/lib/resty/*.lua "$prefix/site/lualib/resty/"
@@ -88,6 +98,19 @@ jobs:
           echo "TEST_NGINX_LOAD_MODULES=$prefix/nginx/modules/ngx_http_resty_curl_module.so" >> "$GITHUB_ENV"
           echo "TEST_NGINX_SERVROOT=$RUNNER_TEMP/servroot" >> "$GITHUB_ENV"
           echo "PERL5LIB=$GITHUB_WORKSPACE/.ci-deps/test-nginx/lib" >> "$GITHUB_ENV"
+
+      - name: Verify sanitizer instrumentation and configure reports
+        if: matrix.sanitizers
+        run: |
+          symbols=$(nm -D --undefined-only "$TEST_NGINX_LOAD_MODULES")
+          grep -q '__asan_report_' <<< "$symbols"
+          grep -q '__ubsan_handle_' <<< "$symbols"
+          reports=$(mktemp -d)
+          # Workers can drop privileges and each sanitizer creates its own per-PID reports.
+          chmod 1733 "$reports"
+          echo "SANITIZER_REPORT_DIR=$reports" >> "$GITHUB_ENV"
+          echo "ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1:log_path=$reports/asan" >> "$GITHUB_ENV"
+          echo "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:log_path=$reports/ubsan" >> "$GITHUB_ENV"
 
       - name: Run Test::Nginx including the upstream compatibility suite
         env:
@@ -107,3 +130,22 @@ jobs:
       - name: Exercise HTTP/2 and HTTP/3 against a local TLS origin
         if: matrix.protocol == '3'
         run: prove -v tests/http-versions.t
+
+      - name: Exercise concurrent transfers under ASan and UBSan
+        if: matrix.sanitizers
+        env:
+          PROTOCOL: ${{ matrix.protocol }}
+        run: |
+          python3 tests/bench/run.py "$TEST_NGINX_LOAD_MODULES" --nginx "$TEST_NGINX_BINARY" \
+            --protocol "$PROTOCOL" --connections 8 --stress-connections 16 \
+            --duration 3 --stress-duration 6 --origin-keepalive-requests 1000000
+
+      - name: Fail on sanitizer reports from any worker
+        if: ${{ !cancelled() && matrix.sanitizers && env.SANITIZER_REPORT_DIR != '' }}
+        run: |
+          shopt -s nullglob
+          reports=("$SANITIZER_REPORT_DIR"/asan.* "$SANITIZER_REPORT_DIR"/ubsan.*)
+          if (( ${#reports[@]} )); then
+            cat "${reports[@]}"
+            exit 1
+          fi

@@ -113,6 +113,12 @@ Tests of explicit lua-resty-http cosockets, HTTP/1 pipelining, chunk framing, an
 
 The protocol fixtures use loopback addresses `127.0.0.1` and `127.0.0.2`, temporary certificates, OpenResty built with `--with-http_v2_module --with-http_v3_module`, and a libcurl with both protocols enabled. On Nginx versions before 1.29.3, the HTTP/3 authority test reads the server's debug log to check the port received in `:authority` and requires `--with-debug`. To run one file, use `tests/run-protocol-suite 3 t/http-client.t`. The additional `prove -v tests/http-versions.t` suite checks negotiation against a dual-protocol origin and rejection of a TCP-only origin in HTTP/3 mode.
 
+### Sanitizers in CI
+
+On pushes and pull requests, GitHub Actions runs an additional job for each protocol with the native module compiled under GCC AddressSanitizer and UndefinedBehaviorSanitizer. Each job runs the same Test::Nginx and Python integration suites, then exercises concurrent requests, timeouts, cancellation, connection closure, and binary POSTs in a short loopback load test. A sanitizer report from any worker fails the job and appears in the job log. Leak detection is disabled.
+
+The short load test uses an origin limit of 1,000,000 requests per connection to isolate memory checks from the observed QUIC connection rotation errors. The standalone benchmark uses the default limit of 1,000. [HTTP/3 load test findings](tests/bench/RESULTS.md#http3-connection-rotation)
+
 ### Python integration test
 
 Run this test from the repository root with Python 3 and the `openssl` command available. It uses temporary local ports and certificates.
