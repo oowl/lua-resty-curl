@@ -63,24 +63,18 @@ append_bytes(char *ptr, size_t size, size_t count, void *data)
     return n;
 }
 
-/* libcurl owns the fd. Release only the nginx event registration and slot. */
 static void
 unwatch(ngx_connection_t *c)
 {
+    /* The curl fd may still be open. Unregister our duplicate explicitly
+     * before closing it, even when the connection is going back in the pool. */
     if (c->read->active) {
         ngx_del_event(c->read, NGX_READ_EVENT, 0);
     }
     if (c->write->active) {
         ngx_del_event(c->write, NGX_WRITE_EVENT, 0);
     }
-    if (c->read->posted) {
-        ngx_delete_posted_event(c->read);
-    }
-    if (c->write->posted) {
-        ngx_delete_posted_event(c->write);
-    }
-    ngx_free_connection(c);
-    c->fd = (ngx_socket_t) -1;
+    ngx_close_connection(c);
 }
 
 static ngx_int_t
@@ -99,6 +93,7 @@ static int
 watch_socket(CURL *easy, curl_socket_t fd, int action, void *data, void *socketp)
 {
     ngx_connection_t *c = socketp;
+    ngx_socket_t watch_fd;
 
     if (action == CURL_POLL_REMOVE) {
         if (c) {
@@ -108,10 +103,20 @@ watch_socket(CURL *easy, curl_socket_t fd, int action, void *data, void *socketp
         return 0;
     }
     if (c == NULL) {
-        c = ngx_get_connection(fd, ngx_cycle->log);
-        if (c == NULL) {
+        /* libcurl can close fd before CURL_POLL_REMOVE. Give nginx a stable
+         * descriptor for event registration and retain the original for curl. */
+        watch_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (watch_fd == (ngx_socket_t) -1) {
+            ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, ngx_errno,
+                          "could not duplicate curl socket %d", fd);
             return -1;
         }
+        c = ngx_get_connection(watch_fd, ngx_cycle->log);
+        if (c == NULL) {
+            ngx_close_socket(watch_fd);
+            return -1;
+        }
+        c->data = (void *) (intptr_t) fd;
         c->read->handler = c->write->handler = socket_ready;
         c->read->log = c->write->log = ngx_cycle->log;
         if (curl_multi_assign(multi, fd, c) != CURLM_OK) {
@@ -286,7 +291,8 @@ socket_ready(ngx_event_t *ev)
 {
     ngx_connection_t *c = ev->data;
     int flags = ev->write ? CURL_CSELECT_OUT : CURL_CSELECT_IN;
-    drive(c->fd, ev->error ? flags | CURL_CSELECT_ERR : flags);
+    drive((curl_socket_t) (intptr_t) c->data,
+          ev->error ? flags | CURL_CSELECT_ERR : flags);
 }
 
 static void
