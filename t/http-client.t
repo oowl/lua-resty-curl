@@ -159,12 +159,13 @@ GET /t
 --- response_body
 ready
 
-=== TEST 6: killing a waiting light thread closes its upstream connection
+=== TEST 6: cancelling a transfer reaches the upstream while a sibling transfer completes
 --- http_config
     init_by_lua_block {
         local semaphore = require "ngx.semaphore"
         package.loaded["test.cancel"] = {
             started = assert(semaphore.new()), aborted = assert(semaphore.new()),
+            sibling_started = assert(semaphore.new()), release_sibling = assert(semaphore.new()),
         }
     }
 --- config
@@ -173,6 +174,7 @@ ready
         content_by_lua_block {
             local signals = require "test.cancel"
             ngx.ctx.pending = true
+            signals.pending_port = ngx.var.remote_port
             local function aborted()
                 if ngx.ctx.pending then
                     ngx.ctx.pending = false
@@ -193,6 +195,15 @@ ready
             if ngx.ctx.pending then require("test.cancel").aborted:post() end
         }
     }
+    location = /sibling {
+        content_by_lua_block {
+            local signals = require "test.cancel"
+            signals.sibling_port = ngx.var.remote_port
+            signals.sibling_started:post()
+            assert(signals.release_sibling:wait(2))
+            ngx.print("survived")
+        }
+    }
     location = /ok { return 200 "ready"; }
     location = /t {
         content_by_lua_block {
@@ -204,7 +215,17 @@ ready
                 assert(request(c, base .. "/pending"))
             end)
             assert(signals.started:wait(2))
+            local sibling = ngx.thread.spawn(function()
+                return assert(request(c, base .. "/sibling")).body
+            end)
+            assert(signals.sibling_started:wait(2))
+            if os.getenv("RESTY_CURL_TEST_VERSION") then
+                assert(signals.sibling_port == signals.pending_port, "expected multiplexed streams")
+            end
             assert(ngx.thread.kill(child))
+            signals.release_sibling:post()
+            local ok, body = ngx.thread.wait(sibling)
+            assert(ok and body == "survived", body)
             assert(signals.aborted:wait(2))
             ngx.say(assert(request(c, base .. "/ok")).body)
         }

@@ -200,6 +200,11 @@ cancel_wait(void *data)
     ngx_http_lua_co_ctx_t *co = data;
     transfer_t *t = co->data;
     co->data = t->request;
+    /* Let libcurl close an otherwise idle connection on cancellation. Some
+     * backends defer sending the stream reset on a cached connection. */
+    if (t->attached) {
+        curl_easy_setopt(t->easy, CURLOPT_FORBID_REUSE, 1L);
+    }
     destroy_transfer(t);
 }
 

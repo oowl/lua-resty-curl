@@ -2,7 +2,7 @@
 
 `lua-resty-curl` is an asynchronous HTTP client for OpenResty. Load it with `require "resty.curl.http"`. By default, `request_uri()` sends requests through libcurl and suspends the calling Lua coroutine while the Nginx worker handles other work.
 
-Each worker owns one libcurl multi handle. Its socket and timer callbacks register Nginx read/write events and one-shot timers. When a transfer finishes, the module posts an Nginx event to resume the waiting coroutine. Killing a waiting light thread removes the transfer’s easy handle and frees its response buffers.
+Each worker owns one libcurl multi handle. Its socket and timer callbacks register Nginx read/write events and one-shot timers. When a transfer finishes, the module posts an Nginx event to resume the waiting coroutine. Killing a waiting light thread removes the transfer’s easy handle and frees its response buffers. On cancellation, libcurl can close an otherwise idle connection so the peer observes the cancellation. Other active streams on a multiplexed connection can finish.
 
 The API draws on `lua-resty-http-fast`. The implementation uses OpenResty, the system libcurl library, and the open-source `lua-resty-http` library. [lua-resty-http-fast API reference](https://doc.openresty.com/en/xray/priv-libs/manual/lua-resty-http-fast/)
 

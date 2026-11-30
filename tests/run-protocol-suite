@@ -12,6 +12,9 @@ chdir "$Bin/.." or die $!;
 my $tls = TLSFixture::generate();
 $ENV{RESTY_CURL_TEST_VERSION} = $version;
 $ENV{TEST_NGINX_MATRIX_TLS} = $tls;
+# Both ends of pooled QUIC connections exit with the per-case worker. Use
+# Nginx's fast stop between cases. The Python suite checks graceful shutdown.
+$ENV{TEST_NGINX_FAST_SHUTDOWN} //= 1;
 # Test::Nginx probes TCP when selecting a random port. QUIC needs UDP as well.
 {
     my @probes;

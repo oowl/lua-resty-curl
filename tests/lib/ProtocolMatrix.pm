@@ -28,16 +28,12 @@ Test::Nginx::Util::add_block_preprocessor(sub {
         }
     }
     $block->set_value('http_config', $http . "\nadd_header X-Test-Origin-Protocol \$server_protocol always;\n");
-    $block->set_value('main_config', ($block->main_config // '') .
-                      "\nenv RESTY_CURL_TEST_VERSION;\nworker_shutdown_timeout 1s;\n");
+    $block->set_value('main_config', ($block->main_config // '') . "\nenv RESTY_CURL_TEST_VERSION;\n");
 
     # At the same port, .2 speaks the selected protocol and .1 serves existing
     # plain HTTP fixtures for tests that explicitly open a cosocket connection.
     $config .= qq{
-        # Both ends live in this worker. Bound the TLS close handshake at teardown.
-        keepalive_timeout 10s;
-        lingering_timeout 200ms;
-        lingering_time 1s;
+        keepalive_timeout 3s;
         listen 127.0.0.1:\$TEST_NGINX_MATRIX_DRIVER_PORT;
         listen 127.0.0.2:\$TEST_NGINX_MATRIX_DRIVER_PORT $listen;
         listen 127.0.0.2:\$TEST_NGINX_MATRIX_CLIENT_PORT $listen;

@@ -60,7 +60,7 @@ http {
     lua_ssl_trusted_certificate "PREFIX/cert.pem";
     lua_package_path "ROOT/tests/lib/?.lua;ROOT/lib/?.lua;;";
     add_header X-Test-Origin-Protocol $server_protocol always;
-    keepalive_timeout 10s;
+    keepalive_timeout 3s;
     lingering_timeout 200ms;
     lingering_time 1s;
     server {
@@ -159,7 +159,7 @@ http {
             if proc.poll() is None:
                 proc.send_signal(signal.SIGQUIT)
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
