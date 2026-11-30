@@ -11,6 +11,7 @@ client.__index = function(self, name)
     return client[name] or rawget(self.session, name)
 end
 local expects_body = { POST = true, PUT = true, PATCH = true }
+local default_body_limit = 8 * 1024 * 1024
 
 local function token(value)
     return type(value) == "string" and value:match("^[%w!#$%%&'*+.^_`|~-]+$")
@@ -63,9 +64,38 @@ local function decode_headers(raw)
     return headers
 end
 
+-- lua-resty-http 0.17.1 parses the status line but drops its HTTP version.
+-- Observe that line on this socket only, including the final status after 100.
+local function with_http_version(sock, read, ...)
+    local version
+    local receive, override = sock.receive, rawget(sock, "receive")
+    sock.receive = function(s, pattern)
+        local line, err, partial = receive(s, pattern)
+        if line and pattern == "*l" then
+            local v, code = line:match("^HTTP/(%d%.%d) (%d%d%d)")
+            if v then
+                version = tonumber(v)
+                if code ~= "100" then s.receive = override end
+            end
+        end
+        return line, err, partial
+    end
+    local ok, res, err = pcall(read, ...)
+    sock.receive = override
+    if not ok then error(res, 0) end
+    return res, err, version
+end
+
+local function read_response(session, params)
+    local res, err, version = with_http_version(session.sock, http.read_response, session, params)
+    if res then res.http_version = version end
+    return res, err
+end
+
 function client.new()
     local socket, err = http.new()
     if not socket then return nil, err end
+    socket.read_response = read_response
     return setmetatable({ session = socket, timeout = 60000 }, client)
 end
 
@@ -128,7 +158,26 @@ function client:connect(options, ...)
     return connect_session(self.session or http, options, ...)
 end
 
-for _, name in ipairs({ "request", "request_pipeline", "set_keepalive", "get_reused_times",
+function client:request_pipeline(...)
+    local session = self.session or http
+    local responses, err = session:request_pipeline(...)
+    if not responses then return nil, err end
+    -- Upstream reads each pipelined response on its first field access.
+    for _, res in ipairs(responses) do
+        local mt = getmetatable(res)
+        local read = mt.__index
+        mt.__index = function(t, k)
+            local value, _, version = with_http_version(session.sock, read, t, k)
+            t.http_version = version
+            mt.__index = read
+            if k == "http_version" then return version end
+            return value
+        end
+    end
+    return responses
+end
+
+for _, name in ipairs({ "request", "set_keepalive", "get_reused_times",
                         "close", "parse_uri", "get_client_body_reader", "set_proxy_options",
                         "get_proxy_uri", "proxy_request", "proxy_response" }) do
     client[name] = function(self, ...)
@@ -137,10 +186,49 @@ for _, name in ipairs({ "request", "request_pipeline", "set_keepalive", "get_reu
     end
 end
 
+local function read_limited_body(res, limit, sock)
+    local chunks, size = {}, 0
+    -- Read an EOF-framed response in bounded pieces and distinguish a normal
+    -- close from a timeout. The upstream buffered reader uses receive("*a").
+    local until_close = res.has_body and not tonumber(res.headers["Content-Length"])
+        and not (res.http_version == 1.1 and http.transfer_encoding_is_chunked(res.headers))
+    while true do
+        local count = math.min(65536, limit - size + 1)
+        local chunk, err
+        if until_close then
+            chunk, err = sock:receiveany(count)
+            if err == "closed" then
+                res.body_reader = function() return nil end
+                break
+            end
+        else
+            chunk, err = res.body_reader(count)
+        end
+        if err then return nil, err end
+        if not chunk then break end
+        size = size + #chunk
+        if size > limit then
+            if limit == default_body_limit then return nil, "response body exceeds 8 MiB" end
+            return nil, ("response body exceeds %d bytes"):format(limit)
+        end
+        chunks[#chunks + 1] = chunk
+    end
+    return table.concat(chunks)
+end
+
 function client:request_uri(uri, p)
     if not self.session then return nil, "not initialized" end
     p = p or {}
     local version = tonumber(p.version or 1.1)
+    local limit = p.max_response_body_size
+    if limit == nil then limit = default_body_limit end
+    -- LuaJIT caps individual strings at 0x7fffff00 bytes.
+    if type(limit) ~= "number" or limit < 0 or limit > 0x7fffff00 or limit ~= math.floor(limit) then
+        return nil, "invalid max_response_body_size"
+    end
+    if p.collect_info ~= nil and type(p.collect_info) ~= "boolean" then
+        return nil, "collect_info must be a boolean"
+    end
     -- These options have socket-specific semantics. Use a separate cosocket so
     -- a one-shot request cannot disturb an explicit connection on this object.
     if self.timeouts or type(p.body) == "function" or p.pool or p.pool_size
@@ -150,6 +238,7 @@ function client:request_uri(uri, p)
         if version == 2 or version == 3 then
             return nil, "HTTP/2 and HTTP/3 require the native transport"
         end
+        if p.collect_info then return nil, "collect_info requires the native transport" end
         local socket, err = http.new()
         if not socket then return nil, err end
         if self.timeouts then
@@ -159,6 +248,17 @@ function client:request_uri(uri, p)
         end
         if self.proxy_opts then socket:set_proxy_options(self.proxy_opts) end
         socket.connect = connect_session
+        socket.read_response = function(session, params)
+            local res, err = read_response(session, params)
+            if res then
+                local read_body = res.read_body
+                res.read_body = function(r)
+                    r.read_body = read_body
+                    return read_limited_body(r, limit, session.sock)
+                end
+            end
+            return res, err
+        end
         return socket:request_uri(uri, p)
     end
 
@@ -201,11 +301,11 @@ function client:request_uri(uri, p)
     if type(body) == "number" or type(body) == "boolean" then body = tostring(body) end
     if body ~= nil and type(body) ~= "string" then return nil, "invalid request body" end
 
-    local status, raw, data = perform(url, method, headers, body, self.timeout, version,
+    local status, raw, data, negotiated, info = perform(url, method, headers, body, self.timeout, version,
         p.keepalive ~= false, p.ssl_verify ~= false, p.ssl_server_ca_pem,
-        p.ssl_client_cert_pem, p.ssl_client_priv_key_pem)
+        p.ssl_client_cert_pem, p.ssl_client_priv_key_pem, limit, p.collect_info)
     if not status then return nil, raw end
-    return { status = status, headers = decode_headers(raw), body = data }
+    return { status = status, headers = decode_headers(raw), body = data, http_version = negotiated, info = info }
 end
 
 return client

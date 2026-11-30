@@ -52,6 +52,7 @@ __DATA__
                     body = "a" .. string.char(0) .. "b", ssl_server_ca_pem = ca,
                     keepalive = false,
                 }))
+                assert(res.http_version == version)
                 ngx.say(res.status, " ", res.headers["X-Origin-Protocol"], " ",
                         (res.body:gsub("%z", "<NUL>")))
             end
@@ -79,8 +80,10 @@ GET /t
             local c = assert(require("resty.curl.http").new())
             c:set_timeout(500)
             local url = "https://127.0.0.1:$TEST_NGINX_RAND_PORT_1/"
-            local opts = {ssl_verify = false}
-            ngx.say(assert(c:request_uri(url, opts)).body)
+            local opts = {ssl_verify = false, version = 2}
+            local fallback = assert(c:request_uri(url, opts))
+            assert(fallback.http_version == 1.1)
+            ngx.say(fallback.body)
             opts.version = 3
             local res, err = c:request_uri(url, opts)
             assert(res == nil and type(err) == "string" and #err > 0, "expected a QUIC failure")

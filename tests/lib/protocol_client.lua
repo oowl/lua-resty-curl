@@ -18,6 +18,7 @@ function M.request(client, url, options)
     local res, err = client:request_uri(url, p)
     assert(p.headers == original_headers, "request_uri replaced the caller's headers")
     if res then
+        assert(res.http_version == version, "wrong negotiated version on " .. url)
         assert(res.headers["X-Test-Origin-Protocol"] == "HTTP/" .. version .. ".0",
                "wrong upstream protocol on " .. url)
     end

@@ -105,11 +105,23 @@ first/second
             local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local url = "http://127.0.0.1:" .. ngx.var.server_port .. "/id"
-            local first = assert(request(c, url)).body
-            local last = assert(request(c, url, {keepalive = false})).body
-            local fresh = assert(request(c, url)).body
-            ngx.say("reused: ", first == last)
-            ngx.say("closed: ", last ~= fresh)
+            local first = assert(request(c, url, {collect_info = true}))
+            local last = assert(request(c, url, {keepalive = false, collect_info = true}))
+            local fresh = assert(request(c, url))
+            local version = tonumber(os.getenv("RESTY_CURL_TEST_VERSION")) or 1.1
+            assert(first.http_version == version and fresh.http_version == version)
+            assert(first.info.num_connects == 1 and last.info.num_connects == 0)
+            assert(first.info.primary_ip == (version == 1.1 and "127.0.0.1" or "127.0.0.2"))
+            local port = version == 1.1 and ngx.var.server_port or ngx.var.matrix_client_port
+            assert(last.info.primary_port == tonumber(port))
+            for _, field in ipairs({"namelookup_time", "connect_time", "appconnect_time",
+                                    "starttransfer_time", "total_time"}) do
+                assert(first.info[field] >= 0, field)
+            end
+            assert(first.info.total_time > 0 and first.info.total_time >= first.info.starttransfer_time)
+            assert(fresh.info == nil)
+            ngx.say("reused: ", first.body == last.body)
+            ngx.say("closed: ", last.body ~= fresh.body)
         }
     }
 --- request
@@ -251,6 +263,7 @@ ready
             ngx.print("small")
         }
     }
+    location = /three { return 200 "abc"; }
     location = /t {
         content_by_lua_block {
             local request = require("protocol_client").request
@@ -261,6 +274,23 @@ ready
                 local res, err = request(c, base .. path)
                 assert(res == nil)
                 ngx.say(err)
+            end
+            local url = base .. "/three"
+            local function small(limit)
+                return request(c, url, {max_response_body_size = limit})
+            end
+            local child = ngx.thread.spawn(small, 2)
+            assert(assert(small(3)).body == "abc")
+            local ok, res, err = ngx.thread.wait(child)
+            assert(ok and res == nil and err == "response body exceeds 2 bytes", err)
+            assert(assert(small(0x7fffff00)).body == "abc")
+            assert(not small(0))
+            assert(assert(request(c, url, {method = "HEAD", max_response_body_size = 0})).body == "")
+            assert(#assert(request(c, base .. "/body?over=1", {max_response_body_size = 8388609})).body == 8388609)
+            assert(not request(c, base .. "/body?over=1"))
+            for _, invalid in ipairs({-1, 1.5, "8", false, math.huge, 0/0, 2^31}) do
+                local res, err = small(invalid)
+                assert(not res and err == "invalid max_response_body_size", err)
             end
         }
     }
@@ -283,6 +313,7 @@ response headers exceed 128 KiB
             assert(c:connect(opts))
             local responses = assert(c:request_pipeline({{path = "/one"}, {path = "/two"}}))
             for _, res in ipairs(responses) do
+                assert(res.http_version == 1.1)
                 ngx.say(res.status, " ", assert(res:read_body()))
             end
             assert(c:set_keepalive())
@@ -290,6 +321,7 @@ response headers exceed 128 KiB
             assert(next_client:connect(opts))
             ngx.say("reused: ", next_client:get_reused_times() > 0)
             local res = assert(next_client:request({path = "/one"}))
+            assert(res.http_version == 1.1)
             ngx.say(assert(res.body_reader(1)))
             ngx.say(assert(res.body_reader(1)))
             assert(next_client:close())
@@ -305,8 +337,24 @@ a
 b
 
 === TEST 9: phased timeouts select a separate cosocket and set_timeout restores libcurl
+--- http_config
+    lua_socket_log_errors off;
 --- config
     location = /id { return 200 $remote_port; }
+    location = /legacy {
+        content_by_lua_block {
+            local sock = assert(ngx.req.socket(true))
+            assert(sock:send("HTTP/1.0 200 OK\r\nConnection: close\r\n\r\nabc"))
+            if ngx.var.arg_slow then ngx.sleep(0.5) end
+        }
+    }
+    location = /chunked {
+        content_by_lua_block {
+            ngx.print("ab")
+            ngx.flush(true)
+            ngx.print("c")
+        }
+    }
     location = /t {
         content_by_lua_block {
             local request = require("protocol_client").request
@@ -319,8 +367,25 @@ b
             local native = id()
             c:set_timeouts(2000, 2000, 2000)
             ngx.say("separate pool: ", id() ~= native)
+            local legacy = url:gsub("/id$", "/legacy")
+            local r = assert(c:request_uri(legacy, {max_response_body_size = 3}))
+            assert(r.http_version == 1.0 and r.body == "abc" and r.info == nil)
+            local over, err = c:request_uri(legacy, {max_response_body_size = 2})
+            assert(over == nil and err == "response body exceeds 2 bytes", err)
+            local info
+            info, err = c:request_uri(url, {collect_info = true})
+            assert(not info and err == "collect_info requires the native transport", err)
+            local chunked = url:gsub("/id$", "/chunked")
+            assert(assert(c:request_uri(chunked, {max_response_body_size = 3})).body == "abc")
+            over, err = c:request_uri(chunked, {max_response_body_size = 2})
+            assert(not over and err == "response body exceeds 2 bytes", err)
+            c:set_timeouts(2000, 2000, 100)
+            local partial
+            partial, err = c:request_uri(legacy .. "?slow=1")
+            assert(not partial and err == "timeout", err)
             c:set_timeout(2000)
             ngx.say("original connection: ", id() == native)
+            assert(assert(c:request_uri(legacy)).http_version == 1.0)
         }
     }
 --- request

@@ -63,15 +63,35 @@ http {
 | `parse_uri(...)`, `get_client_body_reader(...)` | Use the URI parser and downstream request body reader from lua-resty-http. |
 | `set_proxy_options(opts)`, `get_proxy_uri(scheme, host)` | Configure or look up the proxy for a client instance. With proxy options set, `request_uri()` uses a cosocket and honors proxy authentication and `no_proxy`. |
 
-`request_uri()` returns a table with `status`, `headers`, and `body`. Response header names are case-insensitive, and repeated values are preserved in arrays. HTTP 4xx and 5xx responses are returned in the same form. A transfer failure returns `nil, err`.
+`request_uri()` returns a table with `status`, `headers`, `body`, and `http_version`. The numeric `http_version` is the protocol used for the response (`1.0`, `1.1`, `2`, or `3`). For example, a request with `version = 2` can return `http_version = 1.1` after TLS negotiation. Explicit cosocket and pipelined responses report the version from the HTTP status line. Response header names are case-insensitive, and repeated values are preserved in arrays. HTTP 4xx and 5xx responses are returned in the same form. A transfer failure returns `nil, err`.
 
 The default HTTP version is 1.1. Pass `{version = 2}` to request HTTP/2 with an HTTP/2-enabled libcurl. The server can negotiate HTTP/1.1. Pass `{version = 3}` with an HTTPS URL to require HTTP/3 over QUIC. This requires libcurl 7.88 or later built with HTTP/3 support. Both options require the native transport and return an error when combined with cosocket-only options.
 
 Explicit connections also support the legacy lua-resty-http `connect(host, port)` form and Unix domain sockets. Use `proxy_request()` to forward the downstream request to the connected upstream and `proxy_response()` to relay its response to the downstream client.
 
+### Optional transfer information
+
+Pass `collect_info = true` to native `request_uri()` to populate `res.info`. The default is `false`, which leaves `res.info` nil. The option returns an error when combined with cosocket-only options.
+
+```lua
+local client = assert(require("resty.curl.http").new())
+local res = assert(client:request_uri("https://example.com/", {
+    version = 2,
+    collect_info = true,
+    max_response_body_size = 16 * 1024 * 1024,
+}))
+ngx.say(res.http_version, " ", res.info.num_connects, " ", res.info.total_time)
+```
+
+| Field in `res.info` | Meaning |
+| --- | --- |
+| `num_connects` | Number of successful new connections libcurl made for this transfer. A reused connection typically yields zero. |
+| `primary_ip`, `primary_port` | IP address and numeric port of the connected peer, when available. |
+| `namelookup_time`, `connect_time`, `appconnect_time`, `starttransfer_time`, `total_time` | Elapsed seconds from transfer start to name resolution, connection, TLS handshake, first response byte, and completion. A phase can report zero on reused connections or when it does not apply. |
+
 ### Buffering and connection pools
 
-The native transport buffers the entire response. Each transfer allows up to 8 MiB for the body and 128 KiB for all response headers combined. Exceeding either limit returns an error. To stream a response, call `connect()` and `request()`, then read chunks with `res.body_reader(size)`.
+`request_uri()` buffers up to **8 MiB** of response body by default. Set `max_response_body_size` in bytes to raise or lower the limit for one request on either transport. Valid values are integers from zero to LuaJIT's maximum string length (2,147,483,392 bytes). A body exactly at the limit succeeds. Zero accepts only an empty body, including a HEAD response. A larger body returns `nil, err` as soon as the limit is crossed. The native transport also caps response headers at 128 KiB in total. To stream a response, call `connect()` and `request()`, then read chunks with `res.body_reader(size)`.
 
 `request_uri()` creates a separate cosocket when you supply a request body iterator, explicit pool settings, phased timeouts, a proxy, a custom TLS server name (SNI), or an SSL session option. The libcurl and cosocket connection pools are independent.
 

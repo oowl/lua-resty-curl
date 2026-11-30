@@ -10,6 +10,9 @@
 #error libcurl 7.77 or newer is required
 #endif
 
+#define DEFAULT_BODY_LIMIT (8 * 1024 * 1024)
+#define MAX_LUA_STRING 0x7fffff00
+
 typedef struct {
     char   *bytes;
     size_t  used, capacity, limit;
@@ -25,6 +28,7 @@ typedef struct {
     ngx_event_t             done;
     ngx_queue_t             link;
     unsigned                attached:1;
+    unsigned                collect_info:1;
     CURLcode                result;
 } transfer_t;
 
@@ -214,6 +218,56 @@ cancel_wait(void *data)
 }
 
 static void
+push_http_version(lua_State *L, CURL *easy)
+{
+    long version = CURL_HTTP_VERSION_NONE;
+    curl_easy_getinfo(easy, CURLINFO_HTTP_VERSION, &version);
+    switch (version) {
+    case CURL_HTTP_VERSION_1_0: lua_pushnumber(L, 1.0); break;
+    case CURL_HTTP_VERSION_1_1: lua_pushnumber(L, 1.1); break;
+    case CURL_HTTP_VERSION_2_0: lua_pushinteger(L, 2); break;
+    case CURL_HTTP_VERSION_3:   lua_pushinteger(L, 3); break;
+    default:                    lua_pushnil(L);
+    }
+}
+
+static void
+push_transfer_info(lua_State *L, CURL *easy)
+{
+    long count, port;
+    char *ip;
+    curl_off_t us;
+    size_t i;
+    static const struct { CURLINFO info; const char *name; } times[] = {
+        { CURLINFO_NAMELOOKUP_TIME_T, "namelookup_time" },
+        { CURLINFO_CONNECT_TIME_T, "connect_time" },
+        { CURLINFO_APPCONNECT_TIME_T, "appconnect_time" },
+        { CURLINFO_STARTTRANSFER_TIME_T, "starttransfer_time" },
+        { CURLINFO_TOTAL_TIME_T, "total_time" }
+    };
+
+    lua_createtable(L, 0, 8);
+    if (curl_easy_getinfo(easy, CURLINFO_NUM_CONNECTS, &count) == CURLE_OK) {
+        lua_pushinteger(L, count);
+        lua_setfield(L, -2, "num_connects");
+    }
+    if (curl_easy_getinfo(easy, CURLINFO_PRIMARY_IP, &ip) == CURLE_OK && ip && *ip) {
+        lua_pushstring(L, ip);
+        lua_setfield(L, -2, "primary_ip");
+    }
+    if (curl_easy_getinfo(easy, CURLINFO_PRIMARY_PORT, &port) == CURLE_OK && port > 0) {
+        lua_pushinteger(L, port);
+        lua_setfield(L, -2, "primary_port");
+    }
+    for (i = 0; i < sizeof(times) / sizeof(times[0]); i++) {
+        if (curl_easy_getinfo(easy, times[i].info, &us) == CURLE_OK) {
+            lua_pushnumber(L, (lua_Number) us / 1000000);
+            lua_setfield(L, -2, times[i].name);
+        }
+    }
+}
+
+static void
 complete(ngx_event_t *ev)
 {
     transfer_t *t = ev->data;
@@ -227,13 +281,21 @@ complete(ngx_event_t *ev)
         lua_pushinteger(L, status);
         lua_pushlstring(L, t->head.bytes ? t->head.bytes : "", t->head.used);
         lua_pushlstring(L, t->body.bytes ? t->body.bytes : "", t->body.used);
-        n = 3;
+        push_http_version(L, t->easy);
+        n = 4;
+        if (t->collect_info) {
+            push_transfer_info(L, t->easy);
+            n++;
+        }
     } else {
         lua_pushnil(L);
         const char *reason = curl_easy_strerror(t->result);
         if (t->head.exceeded) reason = "response headers exceed 128 KiB";
-        if (t->body.exceeded) reason = "response body exceeds 8 MiB";
-        lua_pushstring(L, reason);
+        if (t->body.exceeded && t->body.limit != DEFAULT_BODY_LIMIT) {
+            lua_pushfstring(L, "response body exceeds %d bytes", (int) t->body.limit);
+        } else {
+            lua_pushstring(L, t->body.exceeded ? "response body exceeds 8 MiB" : reason);
+        }
         n = 2;
     }
     co->cleanup = NULL;
@@ -335,8 +397,12 @@ start(lua_State *L)
     const char *body = luaL_optlstring(L, 4, NULL, &length);
     long timeout = luaL_checkinteger(L, 5);
     lua_Number requested = luaL_checknumber(L, 6);
+    lua_Number limit = luaL_optnumber(L, 12, DEFAULT_BODY_LIMIT);
     long version;
 
+    if (!(limit >= 0 && limit <= MAX_LUA_STRING) || limit != (size_t) limit) {
+        return fail(L, "invalid max_response_body_size");
+    }
     if (requested == 2) {
         if (!(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2)) {
             return fail(L, "libcurl lacks HTTP/2 support");
@@ -375,7 +441,8 @@ start(lua_State *L)
         ngx_free(t);
         return fail(L, "could not allocate curl easy handle");
     }
-    t->body.limit = 8 * 1024 * 1024;
+    t->body.limit = (size_t) limit;
+    t->collect_info = lua_toboolean(L, 13);
     t->head.limit = 128 * 1024;
     t->done.handler = complete;
     t->done.log = ngx_cycle->log;
