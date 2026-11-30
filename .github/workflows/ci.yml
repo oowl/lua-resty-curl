@@ -9,12 +9,30 @@ jobs:
   test:
     name: OpenResty 1.27.1.2 (${{ matrix.build }})
     runs-on: ubuntu-24.04
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        build: [release, debug]
+        include:
+          - build: release
+          - build: debug
+            container: debian:trixie
     steps:
+      - name: Install build and test dependencies
+        run: |
+          apt=(apt-get)
+          if (( EUID != 0 )); then apt=(sudo apt-get); fi
+          "${apt[@]}" update
+          DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y --no-install-recommends \
+            build-essential libcurl4-openssl-dev libpcre2-dev libssl-dev zlib1g-dev \
+            libipc-run-perl liblist-moreutils-perl libtest-base-perl \
+            libtest-longstring-perl libtext-diff-perl libwww-perl \
+            ca-certificates curl git openssl patch procps python3
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -35,19 +53,11 @@ jobs:
           path: .ci-deps/test-nginx
           persist-credentials: false
 
-      - name: Install build and test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential libcurl4-openssl-dev libpcre2-dev libssl-dev zlib1g-dev \
-            libipc-run-perl liblist-moreutils-perl libtest-base-perl \
-            libtest-longstring-perl libtext-diff-perl libwww-perl
-
       - name: Build OpenResty and ngx_http_resty_curl_module
-        working-directory: ${{ runner.temp }}
         env:
           BUILD_TYPE: ${{ matrix.build }}
         run: |
+          cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --location --retry 3 \
             --output openresty.tar.gz https://openresty.org/download/openresty-1.27.1.2.tar.gz
           echo '74f076f7e364b2a99a6c5f9bb531c27610c78985abe956b442b192a2295f7548  openresty.tar.gz' | sha256sum --check
@@ -55,7 +65,9 @@ jobs:
           cd openresty-1.27.1.2
           prefix="$RUNNER_TEMP/openresty"
           options=()
-          if [[ "$BUILD_TYPE" == debug ]]; then options+=(--with-debug); fi
+          if [[ "$BUILD_TYPE" == debug ]]; then
+            options+=(--with-debug --with-http_v2_module --with-http_v3_module)
+          fi
           ./configure --prefix="$prefix" --with-http_ssl_module \
             --add-dynamic-module="$GITHUB_WORKSPACE" "${options[@]}"
           make -j2
@@ -64,12 +76,15 @@ jobs:
           install -m 644 "$GITHUB_WORKSPACE"/.ci-deps/lua-resty-http/lib/resty/*.lua "$prefix/site/lualib/resty/"
           echo "TEST_NGINX_BINARY=$prefix/nginx/sbin/nginx" >> "$GITHUB_ENV"
           echo "TEST_NGINX_LOAD_MODULES=$prefix/nginx/modules/ngx_http_resty_curl_module.so" >> "$GITHUB_ENV"
+          echo "TEST_NGINX_SERVROOT=$RUNNER_TEMP/servroot" >> "$GITHUB_ENV"
+          echo "PERL5LIB=$GITHUB_WORKSPACE/.ci-deps/test-nginx/lib" >> "$GITHUB_ENV"
 
       - name: Run Test::Nginx including the upstream compatibility suite
-        env:
-          PERL5LIB: ${{ github.workspace }}/.ci-deps/test-nginx/lib
-          TEST_NGINX_SERVROOT: ${{ runner.temp }}/servroot
         run: prove -r t
 
       - name: Run Python integration tests
         run: python3 tests/integration.py "$TEST_NGINX_LOAD_MODULES" --nginx "$TEST_NGINX_BINARY"
+
+      - name: Exercise HTTP/2 and HTTP/3 against a local TLS origin
+        if: matrix.build == 'debug'
+        run: prove -v tests/http-versions.t

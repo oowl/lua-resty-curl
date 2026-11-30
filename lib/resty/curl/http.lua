@@ -140,12 +140,16 @@ end
 function client:request_uri(uri, p)
     if not self.session then return nil, "not initialized" end
     p = p or {}
+    local version = tonumber(p.version or 1.1)
     -- These options have socket-specific semantics. Use a separate cosocket so
     -- a one-shot request cannot disturb an explicit connection on this object.
     if self.timeouts or type(p.body) == "function" or p.pool or p.pool_size
         or p.backlog or p.keepalive_pool or p.keepalive_timeout
         or p.ssl_reused_session ~= nil or p.ssl_server_name or p.proxy_opts or self.proxy_opts
     then
+        if version == 2 or version == 3 then
+            return nil, "HTTP/2 and HTTP/3 require the native transport"
+        end
         local socket, err = http.new()
         if not socket then return nil, err end
         if self.timeouts then
@@ -165,6 +169,10 @@ function client:request_uri(uri, p)
     if not parts then return nil, err end
     local scheme, host, port, path, query = unpack(parts)
     if scheme ~= "http" and scheme ~= "https" then return nil, "invalid scheme" end
+    if version == 3 and scheme ~= "https" then return nil, "HTTP/3 requires HTTPS" end
+    if version ~= 1 and version ~= 1.1 and version ~= 2 and version ~= 3 then
+        return nil, "expected HTTP/1.0, HTTP/1.1, HTTP/2 or HTTP/3"
+    end
     path = p.path or path
     if path == "" then path = "/" end
     if type(path) ~= "string" or path:sub(1, 1) ~= "/" then return nil, "invalid path" end
@@ -179,8 +187,6 @@ function client:request_uri(uri, p)
 
     local method = p.method or "GET"
     if not token(method) then return nil, "invalid HTTP method" end
-    local version = tonumber(p.version or 1.1)
-    if version ~= 1 and version ~= 1.1 then return nil, "expected HTTP/1.0 or HTTP/1.1" end
     if (p.ssl_client_cert_pem == nil) ~= (p.ssl_client_priv_key_pem == nil) then
         return nil, "client certificate and private key must be supplied together"
     end

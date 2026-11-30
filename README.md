@@ -52,7 +52,7 @@ http {
 
 | Call | Behavior |
 | --- | --- |
-| `request_uri(uri, options)` | Sends a request using libcurl by default. Supports HTTP/1.0 and HTTP/1.1 over HTTP or HTTPS, custom methods, paths and queries, repeated request headers, and binary string bodies. Numeric and boolean bodies are converted to strings. Arrays of strings and numbers are concatenated in order. |
+| `request_uri(uri, options)` | Sends a request using libcurl by default. Supports HTTP/1.0, HTTP/1.1, HTTP/2, and HTTP/3, custom methods, paths and queries, repeated request headers, and binary string bodies. Numeric and boolean bodies are converted to strings. Arrays of strings and numbers are concatenated in order. |
 | `set_timeout(ms)` | Sets a total timeout for a native request. The default is 60,000 ms. On an explicit connection, the timeout applies to each cosocket operation. |
 | `set_timeouts(connect, send, read)` | Sets separate cosocket timeouts for the connect, send, and read phases. Subsequent `request_uri()` calls also use these timeouts. Call `set_timeout()` to return to a single timeout. |
 | `connect(options)`, `request(params)` | Open a lua-resty-http cosocket connection and send a request on it. `connect()` reports connection errors. Read the response with `res:read_body()` or stream it with `res.body_reader(size)`. |
@@ -62,6 +62,8 @@ http {
 | `set_proxy_options(opts)`, `get_proxy_uri(scheme, host)` | Configure or look up the proxy for a client instance. With proxy options set, `request_uri()` uses a cosocket and honors proxy authentication and `no_proxy`. |
 
 `request_uri()` returns a table with `status`, `headers`, and `body`. Response header names are case-insensitive, and repeated values are preserved in arrays. HTTP 4xx and 5xx responses are returned in the same form. A transfer failure returns `nil, err`.
+
+The default HTTP version is 1.1. Pass `{version = 2}` to request HTTP/2 with an HTTP/2-enabled libcurl. The server can negotiate HTTP/1.1. Pass `{version = 3}` with an HTTPS URL to require HTTP/3 over QUIC. This requires libcurl 7.88 or later built with HTTP/3 support. Both options require the native transport and return an error when combined with cosocket-only options.
 
 Explicit connections also support the legacy lua-resty-http `connect(host, port)` form and Unix domain sockets. Use `proxy_request()` to forward the downstream request to the connected upstream and `proxy_response()` to relay its response to the downstream client.
 
@@ -94,6 +96,8 @@ The main test server listens on port 1984 by default. Set `TEST_NGINX_SERVER_POR
 `t/upstream/` contains all 20 test files and 102 scenarios ported from lua-resty-http v0.17.1. HTTP client calls use `resty.curl.http`. Header utility tests exercise the shared `resty.http_headers` module directly. The `Host` header tests inspect the header received by a local server. For default-port cases, the tests redirect only the TCP connection to a local port. TLS certificates are generated at test time, and the suite runs the two mTLS scenarios originally skipped upstream. [Upstream tests](https://github.com/ledgetech/lua-resty-http/tree/v0.17.1/t) · [Upstream license](t/upstream/LICENSE)
 
 Tests that assert exact cosocket parser errors, per-phase read timeouts, or reuse of the same cosocket pool across calls explicitly select that transport. `t/http-client.t` covers native error handling, connection reuse, concurrency, cancellation, response size limits, and isolation between the two connection pools.
+
+Run `prove -v tests/http-versions.t` to test HTTP/2 and HTTP/3. The local TLS origin requires OpenResty built with `--with-http_v2_module --with-http_v3_module`, a free loopback port for TCP and UDP, and a client libcurl with both protocols enabled. The tests check the protocol reported by the origin, round-trip a binary POST body, and verify that an HTTP/3 request fails against a TCP-only endpoint. The Debian 13 debug CI job runs this suite.
 
 ### Python integration test
 

@@ -323,8 +323,27 @@ start(lua_State *L)
     const char *method = luaL_checkstring(L, 2);
     const char *body = luaL_optlstring(L, 4, NULL, &length);
     long timeout = luaL_checkinteger(L, 5);
-    long version = luaL_checknumber(L, 6) == 1.0
-                   ? CURL_HTTP_VERSION_1_0 : CURL_HTTP_VERSION_1_1;
+    lua_Number requested = luaL_checknumber(L, 6);
+    long version;
+
+    if (requested == 2) {
+        if (!(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2)) {
+            return fail(L, "libcurl lacks HTTP/2 support");
+        }
+        version = CURL_HTTP_VERSION_2_0;
+    } else if (requested == 3) {
+#if LIBCURL_VERSION_NUM >= 0x075800
+        const curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
+        if (info->version_num < 0x075800 || !(info->features & CURL_VERSION_HTTP3)) {
+            return fail(L, "HTTP/3 requires libcurl 7.88 or later with HTTP/3 support");
+        }
+        version = CURL_HTTP_VERSION_3ONLY;
+#else
+        return fail(L, "HTTP/3 requires libcurl 7.88 or later with HTTP/3 support");
+#endif
+    } else {
+        version = requested == 1.0 ? CURL_HTTP_VERSION_1_0 : CURL_HTTP_VERSION_1_1;
+    }
 
     luaL_checktype(L, 3, LUA_TTABLE);
     if (r == NULL || multi == NULL) {
