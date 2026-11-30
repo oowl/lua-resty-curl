@@ -53,13 +53,16 @@ load_module "MODULE";
 env RESTY_CURL_TEST_VERSION;
 daemon off;
 master_process off;
+worker_shutdown_timeout 1s;
 error_log stderr notice;
 events { worker_connections 256; }
 http {
     lua_ssl_trusted_certificate "PREFIX/cert.pem";
     lua_package_path "ROOT/tests/lib/?.lua;ROOT/lib/?.lua;;";
     add_header X-Test-Origin-Protocol $server_protocol always;
-    keepalive_timeout 500ms;
+    keepalive_timeout 10s;
+    lingering_timeout 200ms;
+    lingering_time 1s;
     server {
         listen 127.0.0.1:TLS_PORT ssl;
         MTLS_LISTEN
@@ -103,10 +106,18 @@ http {
             lua_check_client_abort on;
             content_by_lua_block {
                 ngx.ctx.pending = true
+                local cancelled = package.loaded.cancelled
+                local function aborted()
+                    if ngx.ctx.pending then
+                        ngx.ctx.pending = false
+                        cancelled:post()
+                    end
+                end
+                assert(ngx.on_abort(aborted))
                 package.loaded.started:post()
                 for _ = 1, 100 do
                     ngx.print("pending")
-                    if not ngx.flush(true) then return end
+                    if not ngx.flush(true) then return aborted() end
                     ngx.sleep(0.02)
                 end
                 ngx.ctx.pending = false

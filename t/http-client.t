@@ -173,11 +173,18 @@ ready
         content_by_lua_block {
             local signals = require "test.cancel"
             ngx.ctx.pending = true
+            local function aborted()
+                if ngx.ctx.pending then
+                    ngx.ctx.pending = false
+                    signals.aborted:post()
+                end
+            end
+            assert(ngx.on_abort(aborted))
             signals.started:post()
             -- A reset ends this stream even if the underlying connection is still in use.
             for _ = 1, 200 do
                 ngx.print("pending")
-                if not ngx.flush(true) then return end
+                if not ngx.flush(true) then return aborted() end
                 ngx.sleep(0.02)
             end
             ngx.ctx.pending = false

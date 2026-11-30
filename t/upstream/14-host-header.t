@@ -32,7 +32,8 @@ our $Origin = $HttpConfig . q{
                     authority = line:match([[http3 authority "([^"]+)"]]) or authority
                 end
                 log:close()
-                ngx.print(assert(authority, "the HTTP/3 authority test needs a debug build"))
+                assert(authority, "the HTTP/3 authority test needs a debug build")
+                ngx.print(authority)
             }
         }
     }

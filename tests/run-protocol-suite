@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use FindBin qw($Bin);
+use IO::Socket::INET;
 use lib "$Bin/../t/upstream";
 use TLSFixture;
 
@@ -11,5 +12,21 @@ chdir "$Bin/.." or die $!;
 my $tls = TLSFixture::generate();
 $ENV{RESTY_CURL_TEST_VERSION} = $version;
 $ENV{TEST_NGINX_MATRIX_TLS} = $tls;
+# Test::Nginx probes TCP when selecting a random port. QUIC needs UDP as well.
+{
+    my @probes;
+    for my $role (qw(DRIVER CLIENT TLS)) {
+        my $key = "TEST_NGINX_MATRIX_${role}_PORT";
+        for (1 .. 100) {
+            my $tcp = IO::Socket::INET->new(LocalPort => 0, Proto => 'tcp', Listen => 1) or die $!;
+            next if $tcp->sockport == ($ENV{TEST_NGINX_SERVER_PORT} // 1984);
+            my $udp = IO::Socket::INET->new(LocalPort => $tcp->sockport, Proto => 'udp') or next;
+            $ENV{$key} = $tcp->sockport;
+            push @probes, $tcp, $udp;
+            last;
+        }
+        die "no free TCP/UDP port for $role" unless $ENV{$key};
+    }
+}
 my @files = @ARGV ? @ARGV : ('-r', 't');
 system('prove', '-e', 'perl -Itests/lib -MProtocolMatrix', @files) == 0 or exit 1;

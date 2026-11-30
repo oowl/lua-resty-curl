@@ -16,32 +16,37 @@ Test::Nginx::Util::add_block_preprocessor(sub {
     my $http = $block->http_config // '';
     # Existing TLS origins for mTLS and Host tests also receive native requests.
     if ($block->matrix_tls_origin) {
-        $http =~ s{(listen 127\.0\.0\.1:(\$TEST_NGINX_RAND_PORT_\d+) ssl;)}
+        my ($tls_port) = $http =~ /listen 127\.0\.0\.1:(\$TEST_NGINX_RAND_PORT_\d+) ssl;/
+            or die "missing TLS fixture listener";
+        $http =~ s/\Q$tls_port\E/\$TEST_NGINX_MATRIX_TLS_PORT/g;
+        $config =~ s/\Q$tls_port\E/\$TEST_NGINX_MATRIX_TLS_PORT/g;
+        $http =~ s{(listen 127\.0\.0\.1:\$TEST_NGINX_MATRIX_TLS_PORT ssl;)}
                   {$1\n $http2\n ssl_protocols TLSv1.3;\n}g;
         if ($version == 3) {
-            $http =~ s{(listen 127\.0\.0\.1:(\$TEST_NGINX_RAND_PORT_\d+) ssl;)}
+            $http =~ s{(listen 127\.0\.0\.1:(\$TEST_NGINX_MATRIX_TLS_PORT) ssl;)}
                       {$1\n listen 127.0.0.1:$2 quic;}g;
         }
     }
     $block->set_value('http_config', $http . "\nadd_header X-Test-Origin-Protocol \$server_protocol always;\n");
-    $block->set_value('main_config', ($block->main_config // '') . "\nenv RESTY_CURL_TEST_VERSION;\n");
+    $block->set_value('main_config', ($block->main_config // '') .
+                      "\nenv RESTY_CURL_TEST_VERSION;\nworker_shutdown_timeout 1s;\n");
 
     # At the same port, .2 speaks the selected protocol and .1 serves existing
     # plain HTTP fixtures for tests that explicitly open a cosocket connection.
     $config .= qq{
         # Both ends live in this worker. Bound the TLS close handshake at teardown.
-        keepalive_timeout 400ms;
+        keepalive_timeout 10s;
         lingering_timeout 200ms;
         lingering_time 1s;
-        listen 127.0.0.1:\$TEST_NGINX_RAND_PORT_8;
-        listen 127.0.0.2:\$TEST_NGINX_RAND_PORT_8 $listen;
-        listen 127.0.0.2:\$TEST_NGINX_RAND_PORT_9 $listen;
+        listen 127.0.0.1:\$TEST_NGINX_MATRIX_DRIVER_PORT;
+        listen 127.0.0.2:\$TEST_NGINX_MATRIX_DRIVER_PORT $listen;
+        listen 127.0.0.2:\$TEST_NGINX_MATRIX_CLIENT_PORT $listen;
         $http2
         ssl_protocols TLSv1.3;
         ssl_certificate "\$TEST_NGINX_MATRIX_TLS/server.crt";
         ssl_certificate_key "\$TEST_NGINX_MATRIX_TLS/server.key";
-        set \$matrix_port \$TEST_NGINX_RAND_PORT_8;
-        set \$matrix_client_port \$TEST_NGINX_RAND_PORT_9;
+        set \$matrix_port \$TEST_NGINX_MATRIX_DRIVER_PORT;
+        set \$matrix_client_port \$TEST_NGINX_MATRIX_CLIENT_PORT;
         set \$matrix_ca "\$TEST_NGINX_MATRIX_TLS/ca.crt";
         location ^~ /__protocol_matrix/ {
             content_by_lua_file "$root/tests/lib/matrix_driver.lua";
