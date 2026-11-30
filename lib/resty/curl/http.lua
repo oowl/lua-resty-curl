@@ -1,0 +1,205 @@
+local http = require "resty.http"
+local response_headers = require "resty.http_headers"
+local perform = require "resty.curl.native"
+
+local client = {
+    debug = http.debug,
+    transfer_encoding_is_chunked = http.transfer_encoding_is_chunked,
+}
+client.__index = function(self, name)
+    -- Expose live cosocket state (e.g. sock and keepalive) on the wrapper.
+    return client[name] or rawget(self.session, name)
+end
+local expects_body = { POST = true, PUT = true, PATCH = true }
+
+local function token(value)
+    return type(value) == "string" and value:match("^[%w!#$%%&'*+.^_`|~-]+$")
+end
+
+local function header_lines(headers, empty_entity)
+    local lines = {}
+    for name, value in pairs(headers or {}) do
+        if not token(name) then
+            return nil, "invalid HTTP header name"
+        end
+        local lower = name:lower()
+        if lower == "content-length" or lower == "transfer-encoding" then
+            empty_entity = false
+        end
+        local values = type(value) == "table" and value or { value }
+        for _, v in ipairs(values) do
+            if type(v) == "number" then v = tostring(v) end
+            if type(v) ~= "string" or v:find("[%z\r\n]") then
+                return nil, "invalid value for header " .. name
+            end
+            -- libcurl spells an explicitly empty header "Name;".
+            lines[#lines + 1] = v == "" and name .. ";" or name .. ": " .. v
+        end
+    end
+    if empty_entity then lines[#lines + 1] = "Content-Length: 0" end
+    return lines
+end
+
+local function decode_headers(raw)
+    local headers = response_headers.new()
+    for line in raw:gmatch("([^\r\n]+)") do
+        if line:match("^HTTP/%d") then
+            -- Discard an informational response when the final block starts.
+            headers = response_headers.new()
+        else
+            local name, value = line:match("^([^:]+):[ \t]*(.-)[ \t]*$")
+            if name then
+                local old = headers[name]
+                if type(old) == "table" then
+                    old[#old + 1] = value
+                elseif old then
+                    headers[name] = { old, value }
+                else
+                    headers[name] = value
+                end
+            end
+        end
+    end
+    return headers
+end
+
+function client.new()
+    local socket, err = http.new()
+    if not socket then return nil, err end
+    return setmetatable({ session = socket, timeout = 60000 }, client)
+end
+
+function client:set_timeout(ms)
+    if not self.session then return nil, "not initialized" end
+    if type(ms) ~= "number" or ms < 1 or ms > 2147483647 or ms ~= math.floor(ms) then
+        return nil, "timeout must be a positive integer in milliseconds"
+    end
+    self.timeout = ms
+    self.timeouts = nil
+    return self.session:set_timeout(ms)
+end
+
+function client:set_timeouts(connect, send, read)
+    if not self.session then return nil, "not initialized" end
+    local result, err = self.session:set_timeouts(connect, send, read)
+    if not err then self.timeouts = { connect, send, read } end
+    return result, err
+end
+
+local function connect_session(socket, options, ...)
+    if type(options) ~= "table" then return http.connect(socket, options, ...) end
+    if options.ssl_server_ca_pem then
+        return nil, "use lua_ssl_trusted_certificate for cosocket connections"
+    end
+    local opts = {}
+    for k, v in pairs(options) do opts[k] = v end
+    if opts.scheme == "https" then opts.ssl_server_name = opts.ssl_server_name or opts.host end
+    local cert, key = opts.ssl_client_cert_pem, opts.ssl_client_priv_key_pem
+    if cert or key then
+        if type(cert) ~= "string" or type(key) ~= "string" then
+            return nil, "expected both a PEM client certificate and a private key"
+        end
+        if opts.scheme ~= "https" or opts.proxy_opts or socket.proxy_opts then
+            return nil, "cosocket client certificates require a direct HTTPS connection"
+        end
+        local ssl = require "ngx.ssl"
+        local err
+        opts.ssl_client_cert, err = ssl.parse_pem_cert(cert)
+        if not opts.ssl_client_cert then return nil, err end
+        opts.ssl_client_priv_key, err = ssl.parse_pem_priv_key(key)
+        if not opts.ssl_client_priv_key then return nil, err end
+        -- lua-resty-http 0.17.1 does not include the mTLS identity in its
+        -- default pool name. Bind the pool to the peer, policy and credentials.
+        local hash = require("resty.sha256"):new()
+        if not hash then return nil, "failed to initialize SHA-256" end
+        for _, item in ipairs({ opts.pool or "", opts.host, opts.port or 443,
+            opts.ssl_server_name, tostring(opts.ssl_verify ~= false), cert, key }) do
+            local value = tostring(item)
+            if not hash:update(#value .. ":" .. value) then return nil, "failed to hash TLS identity" end
+        end
+        local digest = hash:final()
+        if not digest then return nil, "failed to hash TLS identity" end
+        opts.pool = "resty.curl.http:mtls:" .. require("resty.string").to_hex(digest)
+    end
+    return http.connect(socket, opts)
+end
+
+function client:connect(options, ...)
+    return connect_session(self.session or http, options, ...)
+end
+
+for _, name in ipairs({ "request", "request_pipeline", "set_keepalive", "get_reused_times",
+                        "close", "parse_uri", "get_client_body_reader", "set_proxy_options",
+                        "get_proxy_uri", "proxy_request", "proxy_response" }) do
+    client[name] = function(self, ...)
+        local session = self.session or http
+        return session[name](session, ...)
+    end
+end
+
+function client:request_uri(uri, p)
+    if not self.session then return nil, "not initialized" end
+    p = p or {}
+    -- These options have socket-specific semantics. Use a separate cosocket so
+    -- a one-shot request cannot disturb an explicit connection on this object.
+    if self.timeouts or type(p.body) == "function" or p.pool or p.pool_size
+        or p.backlog or p.keepalive_pool or p.keepalive_timeout
+        or p.ssl_reused_session ~= nil or p.ssl_server_name or p.proxy_opts or self.proxy_opts
+    then
+        local socket, err = http.new()
+        if not socket then return nil, err end
+        if self.timeouts then
+            socket:set_timeouts(unpack(self.timeouts))
+        else
+            socket:set_timeout(self.timeout)
+        end
+        if self.proxy_opts then socket:set_proxy_options(self.proxy_opts) end
+        socket.connect = connect_session
+        return socket:request_uri(uri, p)
+    end
+
+    if type(uri) ~= "string" or uri:find("[%z\r\n]") then
+        return nil, "invalid HTTP URI"
+    end
+    local parts, err = self:parse_uri(uri, false)
+    if not parts then return nil, err end
+    local scheme, host, port, path, query = unpack(parts)
+    if scheme ~= "http" and scheme ~= "https" then return nil, "invalid scheme" end
+    path = p.path or path
+    if path == "" then path = "/" end
+    if type(path) ~= "string" or path:sub(1, 1) ~= "/" then return nil, "invalid path" end
+    query = p.query or query
+    if type(query) == "table" then query = ngx.encode_args(query) end
+    local url = scheme .. "://" .. host .. ":" .. port .. path
+    if query and query ~= "" then
+        if type(query) ~= "string" then return nil, "invalid query" end
+        url = url .. (query:sub(1, 1) == "?" and query or "?" .. query)
+    end
+    if url:find("[%z\r\n]") then return nil, "invalid HTTP URI" end
+
+    local method = p.method or "GET"
+    if not token(method) then return nil, "invalid HTTP method" end
+    local version = tonumber(p.version or 1.1)
+    if version ~= 1 and version ~= 1.1 then return nil, "expected HTTP/1.0 or HTTP/1.1" end
+    if (p.ssl_client_cert_pem == nil) ~= (p.ssl_client_priv_key_pem == nil) then
+        return nil, "client certificate and private key must be supplied together"
+    end
+    for _, key in ipairs({ "ssl_server_ca_pem", "ssl_client_cert_pem", "ssl_client_priv_key_pem" }) do
+        if p[key] ~= nil and type(p[key]) ~= "string" then return nil, key .. " must be a string" end
+    end
+    local headers
+    headers, err = header_lines(p.headers, p.body == nil and expects_body[method:upper()])
+    if not headers then return nil, err end
+    local body = p.body
+    if type(body) == "table" then body = table.concat(body) end
+    if type(body) == "number" or type(body) == "boolean" then body = tostring(body) end
+    if body ~= nil and type(body) ~= "string" then return nil, "invalid request body" end
+
+    local status, raw, data = perform(url, method, headers, body, self.timeout, version,
+        p.keepalive ~= false, p.ssl_verify ~= false, p.ssl_server_ca_pem,
+        p.ssl_client_cert_pem, p.ssl_client_priv_key_pem)
+    if not status then return nil, raw end
+    return { status = status, headers = decode_headers(raw), body = data }
+end
+
+return client

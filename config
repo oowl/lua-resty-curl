@@ -1,0 +1,15 @@
+ngx_addon_name=ngx_http_resty_curl_module
+ngx_module_type=HTTP
+ngx_module_name=$ngx_addon_name
+ngx_module_srcs="$ngx_addon_dir/ngx_http_resty_curl_module.c"
+# Match the ngx_lua coroutine layout of the OpenResty build.
+for resty_curl_lua_src in ../ngx_lua-*/src; do
+    if test -f "$resty_curl_lua_src/ngx_http_lua_util.h"; then break; fi
+done
+if ! test -f "$resty_curl_lua_src/ngx_http_lua_util.h"; then
+    echo "Configure this module from an OpenResty source distribution." >&2
+    exit 1
+fi
+ngx_module_incs="$resty_curl_lua_src $resty_curl_lua_src/api"
+ngx_module_libs="-lcurl -lcrypto"
+. auto/module
