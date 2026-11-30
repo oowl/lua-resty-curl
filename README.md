@@ -124,3 +124,19 @@ python3 tests/integration.py /path/to/ngx_http_resty_curl_module.so --nginx /pat
 Pass `--http-version 2` or `--http-version 3` to run the same integration checks with the native requests sent over HTTP/2 or HTTP/3. The default is `1.1`.
 
 A single OpenResty worker acts as both the client and the upstream server. Two upstream handlers must both receive their requests before either can respond. The test also checks that each caller receives its own response, along with binary POST bodies, repeated response headers, timeouts, cancellation propagation, response size limits, keepalive, pipelining, incremental reads, and mutual TLS.
+
+### Performance and crash testing
+
+On Linux, run the load test with Python 3.10+, `wrk`, `openssl`, and a build supporting the selected protocols. It starts a single-worker gateway and a separate single-worker TLS origin on loopback. The gateway uses `resty.curl.http` and checks the origin's HTTP version, request ID, status, and response bytes. Each process runs in the foreground so an unexpected exit fails the test.
+
+```sh
+python3 tests/bench/run.py "$TEST_NGINX_LOAD_MODULES" --nginx "$TEST_NGINX_BINARY"
+```
+
+For each protocol, the default run warms up for 3 seconds, serves 1 KiB GETs for 30 seconds at 64 concurrent connections, then runs mixed traffic for 60 seconds at 128 connections. In each group of 20 mixed requests, one triggers a timeout, one cancels a Lua light thread, one disables connection reuse, and one echoes a 64 KiB binary POST. The timeout and cancellation cases must complete a successful follow-up GET. Use `--protocol 3 --stress-duration 300` for a longer QUIC run.
+
+Each stage prints a JSON record with total and successful responses per second (`rps` and `good_rps`), end-to-end latency percentiles, and separate HTTP and socket error counts. Gateway RSS and file descriptor counts are sampled before load, during load (peak), and one second after load. Throughput includes both the HTTP/1.1 hop from `wrk` to the gateway and the selected TLS protocol from the gateway to the origin.
+
+Use `--log-dir /tmp/bench-logs` to keep the full worker logs. The runner checks a recovery request after each stage and reports each worker's PID, exit code, and any forced shutdown. It allows 90 seconds for shutdown so the local QUIC origin can drain. Unexpected errors produce a nonzero exit code. To investigate connection rotation, vary `--origin-keepalive-requests` (default 1,000). To check memory safety, build the native module with AddressSanitizer and UndefinedBehaviorSanitizer and pass `--preload "$(cc -print-file-name=libasan.so)"` when running it.
+
+The November 2026 run covered 6.1 million measured requests and found HTTP/3 transport failures during connection rotation. [Benchmark results and reproduction commands](tests/bench/RESULTS.md)
