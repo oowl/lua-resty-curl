@@ -422,6 +422,7 @@ chunked
 
 
 === TEST 6: Request reader correctly reads body
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = /a {
@@ -451,6 +452,7 @@ foobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarba
 [warn]
 
 === TEST 7: Request reader correctly reads body in chunks
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = /a {
@@ -485,6 +487,7 @@ foobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarbazfoobarba
 
 
 === TEST 8: Request reader passes into client
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = /a {

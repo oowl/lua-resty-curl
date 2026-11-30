@@ -2,6 +2,7 @@ use Test::Nginx::Socket 'no_plan';
 use Cwd qw(cwd);
 
 my $pwd = cwd();
+our ($scheme, $port) = $ENV{RESTY_CURL_TEST_VERSION} ? ('https', 443) : ('http', 80);
 
 $ENV{TEST_NGINX_RESOLVER} = '127.0.0.1';
 $ENV{TEST_COVERAGE} ||= 0;
@@ -67,15 +68,16 @@ bad uri: http:///example.com
     }
 --- request
 GET /a
---- response_body
-scheme: http, host: example.com, port: 80, path: /, query: 
-scheme: http, host: example.com, port: 80, path: /, query: 
-scheme: https, host: example.com, port: 443, path: /foo/bar, query: 
+--- response_body eval
+"scheme: http, host: example.com, port: 80, path: /, query:\x20
+scheme: http, host: example.com, port: 80, path: /, query:\x20
+scheme: https, host: example.com, port: 443, path: /foo/bar, query:\x20
 scheme: https, host: example.com, port: 443, path: /foo/bar, query: a=1&b=2
 scheme: http, host: example.com, port: 80, path: /, query: a=1&b=2
-scheme: http, host: example.com, port: 80, path: /, query: 
-scheme: http, host: example.com, port: 80, path: /, query: a=1&b=2
-scheme: http, host: example.com, port: 80, path: /foo/bar, query: a=1&b=2
+scheme: $::scheme, host: example.com, port: $::port, path: /, query:\x20
+scheme: $::scheme, host: example.com, port: $::port, path: /, query: a=1&b=2
+scheme: $::scheme, host: example.com, port: $::port, path: /foo/bar, query: a=1&b=2
+"
 --- no_error_log
 [error]
 [warn]
@@ -105,15 +107,16 @@ scheme: http, host: example.com, port: 80, path: /foo/bar, query: a=1&b=2
     }
 --- request
 GET /a
---- response_body
-scheme: http, host: example.com, port: 80, path: /
+--- response_body eval
+"scheme: http, host: example.com, port: 80, path: /
 scheme: http, host: example.com, port: 80, path: /
 scheme: https, host: example.com, port: 443, path: /foo/bar
 scheme: https, host: example.com, port: 443, path: /foo/bar?a=1&b=2
 scheme: http, host: example.com, port: 80, path: /?a=1&b=2
-scheme: http, host: example.com, port: 80, path: /
-scheme: http, host: example.com, port: 80, path: /?a=1&b=2
-scheme: http, host: example.com, port: 80, path: /foo/bar?a=1&b=2
+scheme: $::scheme, host: example.com, port: $::port, path: /
+scheme: $::scheme, host: example.com, port: $::port, path: /?a=1&b=2
+scheme: $::scheme, host: example.com, port: $::port, path: /foo/bar?a=1&b=2
+"
 --- no_error_log
 [error]
 [warn]
@@ -143,15 +146,16 @@ scheme: http, host: example.com, port: 80, path: /foo/bar?a=1&b=2
     }
 --- request
 GET /a
---- response_body
-scheme: http, host: [::1], port: 80, path: /, query: 
-scheme: http, host: [::1], port: 80, path: /, query: 
-scheme: https, host: [::1], port: 443, path: /foo/bar, query: 
+--- response_body eval
+"scheme: http, host: [::1], port: 80, path: /, query:\x20
+scheme: http, host: [::1], port: 80, path: /, query:\x20
+scheme: https, host: [::1], port: 443, path: /foo/bar, query:\x20
 scheme: https, host: [::1], port: 443, path: /foo/bar, query: a=1&b=2
 scheme: http, host: [::1], port: 80, path: /, query: a=1&b=2
-scheme: http, host: [0:0:0:0:0:0:0:0], port: 80, path: /, query: 
-scheme: http, host: [0:0:0:0:0:0:0:0], port: 80, path: /, query: a=1&b=2
-scheme: http, host: [0:0:0:0:0:0:0:0], port: 80, path: /foo/bar, query: a=1&b=2
+scheme: $::scheme, host: [0:0:0:0:0:0:0:0], port: $::port, path: /, query:\x20
+scheme: $::scheme, host: [0:0:0:0:0:0:0:0], port: $::port, path: /, query: a=1&b=2
+scheme: $::scheme, host: [0:0:0:0:0:0:0:0], port: $::port, path: /foo/bar, query: a=1&b=2
+"
 --- no_error_log
 [error]
 [warn]

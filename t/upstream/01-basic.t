@@ -197,9 +197,8 @@ x-value
 
             ngx.status = res.status
 
-            for k,v in pairs(res.headers) do
-                ngx.header[k] = v
-            end
+            ngx.header["X-Header-A"] = res.headers["X-Header-A"]
+            ngx.header["X-Header-B"] = res.headers["X-Header-B"]
 
             ngx.print(res:read_body())
 

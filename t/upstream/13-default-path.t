@@ -7,7 +7,7 @@ $ENV{TEST_NGINX_RESOLVER} = '127.0.0.1';
 $ENV{TEST_COVERAGE} ||= 0;
 
 our $HttpConfig = qq{
-    lua_package_path "$pwd/lib/?.lua;/usr/local/share/lua/5.1/?.lua;;";
+    lua_package_path "$pwd/tests/lib/?.lua;$pwd/lib/?.lua;/usr/local/share/lua/5.1/?.lua;;";
     error_log logs/error.log debug;
 
     init_by_lua_block {
@@ -29,10 +29,11 @@ __DATA__
 --- config
     location /lua {
         content_by_lua '
+            local request = require("protocol_client").request
             local http = require "resty.curl.http"
             local httpc = http.new()
 
-            local res, err = httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port)
+            local res, err = request(httpc, "http://127.0.0.1:"..ngx.var.server_port)
 
             if res and 200 == res.status then
                 ngx.say("OK")

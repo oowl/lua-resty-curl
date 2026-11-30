@@ -97,7 +97,21 @@ The main test server listens on port 1984 by default. Set `TEST_NGINX_SERVER_POR
 
 Tests that assert exact cosocket parser errors, per-phase read timeouts, or reuse of the same cosocket pool across calls explicitly select that transport. `t/http-client.t` covers native error handling, connection reuse, concurrency, cancellation, response size limits, and isolation between the two connection pools.
 
-Run `prove -v tests/http-versions.t` to test HTTP/2 and HTTP/3. The local TLS origin requires OpenResty built with `--with-http_v2_module --with-http_v3_module`, a free loopback port for TCP and UDP, and a client libcurl with both protocols enabled. The tests check the protocol reported by the origin, round-trip a binary POST body, and verify that an HTTP/3 request fails against a TCP-only endpoint. The Debian 13 debug CI job runs this suite.
+### Run the existing suite over HTTP/2 and HTTP/3
+
+With the same binary and module environment variables set, run each protocol profile from the repository root. CI runs the three profiles as separate jobs.
+
+```sh
+prove -r t                        # HTTP/1 baseline
+tests/run-protocol-suite 2        # HTTP/2 over TLS
+tests/run-protocol-suite 3        # HTTP/3 over QUIC
+```
+
+Each command runs the same 21 files and 113 scenarios. In the HTTP/2 and HTTP/3 profiles, the public `resty.curl.http` client sends each scenario request to a local TLS origin, and the driver checks the origin's `$server_protocol` before comparing the original status, headers, body, and logs. Native request tests also select the protocol on their outgoing requests, including concurrent transfers, connection reuse, cancellation, timeouts, response limits, and mTLS.
+
+Tests of explicit lua-resty-http cosockets, HTTP/1 pipelining, chunk framing, and malformed status lines retain HTTP/1 on the connection where those behaviors are asserted. For the downstream cosocket body-reader and proxy cases, the HTTP/2 or HTTP/3 origin forwards the body to the original HTTP/1 fixture. The chunked-input case encodes the received DATA as HTTP/1 chunks on that hop.
+
+The protocol fixtures use loopback addresses `127.0.0.1` and `127.0.0.2`, temporary certificates, OpenResty built with `--with-http_v2_module --with-http_v3_module`, and a libcurl with both protocols enabled. On Nginx versions before 1.29.3, the HTTP/3 authority test reads the server's debug log to check the port received in `:authority` and requires `--with-debug`. To run one file, use `tests/run-protocol-suite 3 t/http-client.t`. The additional `prove -v tests/http-versions.t` suite checks negotiation against a dual-protocol origin and rejection of a TCP-only origin in HTTP/3 mode.
 
 ### Python integration test
 
@@ -106,5 +120,7 @@ Run this test from the repository root with Python 3 and the `openssl` command a
 ```sh
 python3 tests/integration.py /path/to/ngx_http_resty_curl_module.so --nginx /path/to/openresty
 ```
+
+Pass `--http-version 2` or `--http-version 3` to run the same integration checks with the native requests sent over HTTP/2 or HTTP/3. The default is `1.1`.
 
 A single OpenResty worker acts as both the client and the upstream server. Two upstream handlers must both receive their requests before either can respond. The test also checks that each caller receives its own response, along with binary POST bodies, repeated response headers, timeouts, cancellation propagation, response size limits, keepalive, pipelining, incremental reads, and mutual TLS.

@@ -15,7 +15,7 @@ $ENV{TEST_NGINX_TLS_DIR} = $tls;
 add_block_preprocessor(sub {
     my ($block) = @_;
     my $http_config = $block->http_config // '';
-    $block->set_value('http_config', qq{lua_package_path "$Bin/../lib/?.lua;;";\n} . $http_config);
+    $block->set_value('http_config', qq{lua_package_path "$Bin/../tests/lib/?.lua;$Bin/../lib/?.lua;;";\n} . $http_config);
     $block->set_value('no_error_log', "[error]\n[crit]\n[alert]\n[emerg]");
 });
 
@@ -37,9 +37,10 @@ __DATA__
     }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local url = "http://127.0.0.1:" .. ngx.var.server_port .. "/echo?old=1"
-            local res = assert(c:request_uri(url, {
+            local res = assert(request(c, url, {
                 method = "POST", query = {q = "a b"}, headers = {["X-Test"] = "sent"},
                 body = {"a", string.char(0), "b"},
             }))
@@ -76,10 +77,11 @@ alpha,beta
     }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local url = "http://127.0.0.1:" .. ngx.var.server_port .. "/origin?id="
             local function fetch(id)
-                return assert(c:request_uri(url .. id)).body
+                return assert(request(c, url .. id)).body
             end
             local first = ngx.thread.spawn(fetch, "first")
             local second = ngx.thread.spawn(fetch, "second")
@@ -97,14 +99,15 @@ first/second
 
 === TEST 3: native connection reuse and keepalive opt-out
 --- config
-    location = /id { return 200 $connection; }
+    location = /id { return 200 $remote_port; }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local url = "http://127.0.0.1:" .. ngx.var.server_port .. "/id"
-            local first = assert(c:request_uri(url)).body
-            local last = assert(c:request_uri(url, {keepalive = false})).body
-            local fresh = assert(c:request_uri(url)).body
+            local first = assert(request(c, url)).body
+            local last = assert(request(c, url, {keepalive = false})).body
+            local fresh = assert(request(c, url)).body
             ngx.say("reused: ", first == last)
             ngx.say("closed: ", last ~= fresh)
         }
@@ -120,10 +123,11 @@ closed: true
     location = /unavailable { return 503 "maintenance"; }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local url = "http://127.0.0.1:" .. ngx.var.server_port .. "/unavailable"
-            local res = assert(c:request_uri(url))
-            local head = assert(c:request_uri(url, {method = "HEAD"}))
+            local res = assert(request(c, url))
+            local head = assert(request(c, url, {method = "HEAD"}))
             ngx.say(res.status, " ", res.body)
             ngx.say(head.status, " ", #head.body)
         }
@@ -140,13 +144,14 @@ GET /t
     location = /ok { return 200 "ready"; }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local base = "http://127.0.0.1:" .. ngx.var.server_port
             c:set_timeout(75)
-            local res, err = c:request_uri(base .. "/slow")
+            local res, err = request(c, base .. "/slow")
             assert(res == nil and err and err:lower():find("time", 1, true), err)
             c:set_timeout(2000)
-            ngx.say(assert(c:request_uri(base .. "/ok")).body)
+            ngx.say(assert(request(c, base .. "/ok")).body)
         }
     }
 --- request
@@ -167,26 +172,34 @@ ready
         lua_check_client_abort on;
         content_by_lua_block {
             local signals = require "test.cancel"
-            local closed = assert(require("ngx.semaphore").new())
-            assert(ngx.on_abort(function() closed:post() end))
+            ngx.ctx.pending = true
             signals.started:post()
-            assert(closed:wait(2))
-            signals.aborted:post()
+            -- A reset ends this stream even if the underlying connection is still in use.
+            for _ = 1, 200 do
+                ngx.print("pending")
+                if not ngx.flush(true) then return end
+                ngx.sleep(0.02)
+            end
+            ngx.ctx.pending = false
+        }
+        log_by_lua_block {
+            if ngx.ctx.pending then require("test.cancel").aborted:post() end
         }
     }
     location = /ok { return 200 "ready"; }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local base = "http://127.0.0.1:" .. ngx.var.server_port
             local signals = require "test.cancel"
             local child = ngx.thread.spawn(function()
-                assert(c:request_uri(base .. "/pending"))
+                assert(request(c, base .. "/pending"))
             end)
             assert(signals.started:wait(2))
             assert(ngx.thread.kill(child))
             assert(signals.aborted:wait(2))
-            ngx.say(assert(c:request_uri(base .. "/ok")).body)
+            ngx.say(assert(request(c, base .. "/ok")).body)
         }
     }
 --- request
@@ -212,11 +225,12 @@ ready
     }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local base = "http://127.0.0.1:" .. ngx.var.server_port
-            ngx.say(#assert(c:request_uri(base .. "/body")).body)
+            ngx.say(#assert(request(c, base .. "/body")).body)
             for _, path in ipairs({"/body?over=1", "/headers"}) do
-                local res, err = c:request_uri(base .. path)
+                local res, err = request(c, base .. path)
                 assert(res == nil)
                 ngx.say(err)
             end
@@ -264,13 +278,15 @@ b
 
 === TEST 9: phased timeouts select a separate cosocket and set_timeout restores libcurl
 --- config
-    location = /id { return 200 $connection; }
+    location = /id { return 200 $remote_port; }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local url = "http://127.0.0.1:" .. ngx.var.server_port .. "/id"
             local function id()
-                return assert(c:request_uri(url)).body
+                if c.timeouts then return assert(c:request_uri(url)).body end
+                return assert(request(c, url)).body
             end
             local native = id()
             c:set_timeouts(2000, 2000, 2000)
@@ -286,6 +302,7 @@ separate pool: true
 original connection: true
 
 === TEST 10: native and cosocket clients authenticate to a local mTLS upstream
+--- matrix_tls_origin: yes
 --- http_config
     lua_ssl_trusted_certificate "$TEST_NGINX_TLS_DIR/cert.pem";
     server {
@@ -299,6 +316,7 @@ original connection: true
 --- config
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local function pem(name)
                 local file = assert(io.open("$TEST_NGINX_TLS_DIR/" .. name))
                 local value = assert(file:read("*a"))
@@ -311,11 +329,11 @@ original connection: true
             local opts = {
                 ssl_client_cert_pem = pem("cert.pem"), ssl_client_priv_key_pem = pem("key.pem"),
             }
-            local untrusted, err = c:request_uri(url, opts)
+            local untrusted, err = request(c, url, opts)
             assert(untrusted == nil and err)
             opts.ssl_server_ca_pem = pem("cert.pem")
-            ngx.say(assert(c:request_uri(url, opts)).body)
-            local anonymous = c:request_uri(url, {ssl_server_ca_pem = opts.ssl_server_ca_pem})
+            ngx.say(assert(request(c, url, opts)).body)
+            local anonymous = request(c, url, {ssl_server_ca_pem = opts.ssl_server_ca_pem})
             ngx.say("anonymous rejected: ", anonymous == nil or anonymous.status ~= 200)
 
             assert(c:connect({scheme = "https", host = "127.0.0.1", port = port,
@@ -345,13 +363,14 @@ SUCCESS
     location = /ok { return 200 "ready"; }
     location = /t {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local base = "http://127.0.0.1:" .. ngx.var.server_port
             for _, field in ipairs({"version", "status"}) do
                 local res, err = c:request_uri(base .. "/bad?field=" .. field)
                 assert(res == nil and type(err) == "string" and #err > 0)
             end
-            ngx.say(assert(c:request_uri(base .. "/ok")).body)
+            ngx.say(assert(request(c, base .. "/ok")).body)
         }
     }
 --- request

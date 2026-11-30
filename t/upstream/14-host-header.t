@@ -6,7 +6,7 @@ use TLSFixture;
 
 $ENV{TEST_NGINX_TLS_DIR} = TLSFixture::generate();
 my $pwd = cwd();
-our $HttpConfig = qq{lua_package_path "$pwd/lib/?.lua;;";};
+our $HttpConfig = qq{lua_package_path "$pwd/tests/lib/?.lua;$pwd/lib/?.lua;;";};
 
 # Capture the actual Host header at an unprivileged local HTTP or TLS listener.
 # For the standard-port cases only, redirect the TCP dial to the fixture while
@@ -18,7 +18,23 @@ our $Origin = $HttpConfig . q{
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2 ssl;
         ssl_certificate "$TEST_NGINX_TLS_DIR/server.crt";
         ssl_certificate_key "$TEST_NGINX_TLS_DIR/server.key";
-        location / { return 200 $http_host; }
+        error_log logs/authority.log debug;
+        location / {
+            content_by_lua_block {
+                if ngx.var.server_protocol ~= "HTTP/3.0" then return ngx.print(ngx.var.http_host) end
+                if ngx.config.nginx_version >= 1029003 then
+                    return ngx.print(ngx.var.host, ":", ngx.var.request_port)
+                end
+                -- Nginx 1.27 exposes the full QUIC :authority only in its debug trace.
+                local log = assert(io.open(ngx.config.prefix() .. "logs/authority.log"))
+                local authority
+                for line in log:lines() do
+                    authority = line:match([[http3 authority "([^"]+)"]]) or authority
+                end
+                log:close()
+                ngx.print(assert(authority, "the HTTP/3 authority test needs a debug build"))
+            }
+        }
     }
 };
 our $DefaultPort = q{
@@ -43,12 +59,20 @@ our $DefaultPort = q{
 our $NonDefaultPort = q{
     location /lua {
         content_by_lua_block {
+            local request = require("protocol_client").request
             local c = assert(require("resty.curl.http").new())
             local scheme = ngx.var.arg_scheme
             local port = scheme == "https" and $TEST_NGINX_RAND_PORT_2 or $TEST_NGINX_RAND_PORT_1
             local authority = "127.0.0.1:" .. port
-            local res = assert(c:request_uri(scheme .. "://" .. authority, {ssl_verify = false}))
-            ngx.say(res.body == authority)
+            local res
+            if scheme == "https" then
+                res = assert(request(c, "https://" .. authority,
+                              {ssl_verify = false}))
+            else
+                res = assert(c:request_uri("http://" .. authority, {ssl_verify = false}))
+            end
+            assert(res.body == authority, "expected " .. authority .. ", got " .. res.body)
+            ngx.say(true)
         }
     }
 };
@@ -87,6 +111,7 @@ true
 [error]
 
 === TEST 4: Non-default HTTPS port is added to Host header
+--- matrix_tls_origin: yes
 --- http_config eval: $::Origin
 --- config eval: $::NonDefaultPort
 --- request

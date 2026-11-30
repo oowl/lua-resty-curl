@@ -19,7 +19,7 @@ sub generate {
 
         open my $ext, '>', "$dir/$role.ext" or die $!;
         print {$ext} "basicConstraints=CA:FALSE\nextendedKeyUsage=${role}Auth\n";
-        print {$ext} "subjectAltName=DNS:example.com,IP:127.0.0.1\n" if $role eq 'server';
+        print {$ext} "subjectAltName=DNS:example.com,IP:127.0.0.1,IP:127.0.0.2\n" if $role eq 'server';
         close $ext or die $!;
 
         system('openssl', 'x509', '-req', '-days', '1', '-in', "$dir/$role.csr",

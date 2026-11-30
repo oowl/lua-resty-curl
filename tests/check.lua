@@ -1,9 +1,10 @@
 local http = require "resty.curl.http"
+local request = require("protocol_client").request
 local c = assert(http.new())
 local port = tonumber(ngx.var.server_port)
 local base = "http://127.0.0.1:" .. port
 local function get(path, params)
-    local res, err = c:request_uri(base .. path, params)
+    local res, err = request(c, base .. path, params)
     assert(res, err)
     assert(res.status == 200, res.status)
     return res
@@ -31,13 +32,13 @@ local second = get("/connection", { keepalive = false })
 assert(first.body == second.body)
 assert(get("/connection").body ~= second.body)
 assert(get("/connection", { method = "HEAD" }).body == "")
-local missing = assert(c:request_uri(base .. "/missing"))
+local missing = assert(request(c, base .. "/missing"))
 assert(missing.status == 404)
-assert(not c:request_uri(base, { headers = { X = "a\r\nb" } }))
+assert(not request(c, base, { headers = { X = "a\r\nb" } }))
 
 local slow = assert(http.new())
 slow:set_timeout(40)
-local timeout, err = slow:request_uri(base .. "/slow")
+local timeout, err = request(slow, base .. "/slow")
 assert(not timeout and err, "expected timeout")
 local semaphore = require "ngx.semaphore"
 package.loaded.started = assert(semaphore.new())
@@ -46,7 +47,7 @@ local child = ngx.thread.spawn(function() get("/cancel") end)
 assert(package.loaded.started:wait(1))
 assert(ngx.thread.kill(child))
 assert(package.loaded.cancelled:wait(1))
-local large, limit_err = c:request_uri(base .. "/large")
+local large, limit_err = request(c, base .. "/large")
 assert(not large and limit_err == "response body exceeds 8 MiB", limit_err)
 assert(get("/connection"))
 
@@ -75,11 +76,11 @@ local function pem(name)
     return s
 end
 local secure = "https://127.0.0.1:" .. ngx.var.tls_port .. "/secure"
-assert(not c:request_uri(secure))
+assert(not request(c, secure))
 local tls = { ssl_server_ca_pem = pem("cert.pem"), ssl_client_cert_pem = pem("cert.pem"),
               ssl_client_priv_key_pem = pem("key.pem") }
-assert(assert(c:request_uri(secure, tls)).body == "SUCCESS")
-local anonymous = c:request_uri(secure, { ssl_server_ca_pem = tls.ssl_server_ca_pem })
+assert(assert(request(c, secure, tls)).body == "SUCCESS")
+local anonymous = request(c, secure, { ssl_server_ca_pem = tls.ssl_server_ca_pem })
 assert(not anonymous or anonymous.status ~= 200)
 
 local session = assert(http.new())

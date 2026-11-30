@@ -1,0 +1,15 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin qw($Bin);
+use lib "$Bin/../t/upstream";
+use TLSFixture;
+
+my $version = shift // '';
+die "Usage: tests/run-protocol-suite 2|3 [test files]\n" unless $version =~ /^[23]$/;
+chdir "$Bin/.." or die $!;
+my $tls = TLSFixture::generate();
+$ENV{RESTY_CURL_TEST_VERSION} = $version;
+$ENV{TEST_NGINX_MATRIX_TLS} = $tls;
+my @files = @ARGV ? @ARGV : ('-r', 't');
+system('prove', '-e', 'perl -Itests/lib -MProtocolMatrix', @files) == 0 or exit 1;

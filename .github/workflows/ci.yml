@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   test:
-    name: OpenResty 1.27.1.2 (${{ matrix.build }})
+    name: OpenResty 1.27.1.2 (${{ matrix.build }}, HTTP/${{ matrix.protocol }})
     runs-on: ubuntu-24.04
     container: ${{ matrix.container }}
     defaults:
@@ -19,10 +19,17 @@ jobs:
       matrix:
         include:
           - build: release
+            protocol: '1.1'
           - build: debug
+            protocol: '2'
             container:
               image: debian:trixie
               # Test::Nginx starts daemonized workers and waits for their PIDs to disappear.
+              options: --init
+          - build: debug
+            protocol: '3'
+            container:
+              image: debian:trixie
               options: --init
     steps:
       - name: Install build and test dependencies
@@ -83,11 +90,20 @@ jobs:
           echo "PERL5LIB=$GITHUB_WORKSPACE/.ci-deps/test-nginx/lib" >> "$GITHUB_ENV"
 
       - name: Run Test::Nginx including the upstream compatibility suite
-        run: prove -r t
+        env:
+          PROTOCOL: ${{ matrix.protocol }}
+        run: |
+          if [[ "$PROTOCOL" == 1.1 ]]; then
+            prove -r t
+          else
+            tests/run-protocol-suite "$PROTOCOL"
+          fi
 
       - name: Run Python integration tests
-        run: python3 tests/integration.py "$TEST_NGINX_LOAD_MODULES" --nginx "$TEST_NGINX_BINARY"
+        env:
+          PROTOCOL: ${{ matrix.protocol }}
+        run: python3 tests/integration.py "$TEST_NGINX_LOAD_MODULES" --nginx "$TEST_NGINX_BINARY" --http-version "$PROTOCOL"
 
       - name: Exercise HTTP/2 and HTTP/3 against a local TLS origin
-        if: matrix.build == 'debug'
+        if: matrix.protocol == '3'
         run: prove -v tests/http-versions.t

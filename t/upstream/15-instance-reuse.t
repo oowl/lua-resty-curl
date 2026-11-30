@@ -8,7 +8,7 @@ $ENV{TEST_NGINX_PWD} ||= $pwd;
 $ENV{TEST_COVERAGE} ||= 0;
 
 our $HttpConfig = qq{
-    lua_package_path "$pwd/lib/?.lua;;";
+    lua_package_path "$pwd/tests/lib/?.lua;$pwd/lib/?.lua;;";
 
     init_by_lua_block {
         if $ENV{TEST_COVERAGE} == 1 then
@@ -90,6 +90,7 @@ d
 --- config
 location /a {
     content_by_lua_block {
+        local request = require("protocol_client").request
         local httpc = require("resty.curl.http").new()
 
         assert(httpc:connect("127.0.0.1", ngx.var.server_port),
@@ -106,7 +107,7 @@ location /a {
         assert(not params.headers, "params table should not be modified")
 
         local res, err =
-            httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port, params)
+            request(httpc, "http://127.0.0.1:"..ngx.var.server_port, params)
         assert(res, "request_uri should return positvely")
 
         assert(not params.headers, "params table should not be modified")

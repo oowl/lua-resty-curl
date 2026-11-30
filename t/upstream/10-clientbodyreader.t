@@ -66,6 +66,7 @@ OK
 
 
 === TEST 2: Read request body
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = /a {
@@ -96,6 +97,7 @@ foobar
 
 
 === TEST 2: Read chunked request body, errors as not yet supported
+--- matrix_http1_backend: chunked
 --- http_config eval: $::HttpConfig
 --- config
     location = /a {

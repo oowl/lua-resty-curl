@@ -7,7 +7,7 @@ $ENV{TEST_NGINX_RESOLVER} = '127.0.0.1';
 $ENV{TEST_COVERAGE} ||= 0;
 
 our $HttpConfig = qq{
-    lua_package_path "$pwd/lib/?.lua;/usr/local/share/lua/5.1/?.lua;;";
+    lua_package_path "$pwd/tests/lib/?.lua;$pwd/lib/?.lua;/usr/local/share/lua/5.1/?.lua;;";
     error_log logs/error.log debug;
 
     init_by_lua_block {
@@ -356,6 +356,7 @@ a=1&b=2&c=3
 --- config
     location = /a {
         content_by_lua '
+            local request = require("protocol_client").request
             local httpc = require("resty.curl.http").new()
 
             local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/b"
@@ -366,7 +367,7 @@ a=1&b=2&c=3
                                     { "tab", "le" },
                                     { "mix", 123, "ed", "tab", "le" } }) do
 
-                local res, err = assert(httpc:request_uri(uri, {
+                local res, err = assert(request(httpc, uri, {
                     body = body,
                 }))
 

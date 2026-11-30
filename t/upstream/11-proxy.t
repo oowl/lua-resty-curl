@@ -26,6 +26,7 @@ run_tests();
 
 __DATA__
 === TEST 1: Proxy GET request and response
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = /a_prx {
@@ -64,6 +65,7 @@ X-Test: foo
 
 
 === TEST 2: Proxy POST request and response
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = /a_prx {
@@ -108,6 +110,7 @@ X-Test: foo
 
 
 === TEST 3: Proxy multiple headers
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = /a_prx {
@@ -135,7 +138,7 @@ X-Test: foo
 GET /a_prx
 --- response_body
 OK
---- raw_response_headers_like: .*Set-Cookie: cookie1\r\nSet-Cookie: cookie2\r\n
+--- raw_response_headers_like: (?i).*Set-Cookie: cookie1\r\nSet-Cookie: cookie2\r\n
 --- error_code: 200
 --- no_error_log
 [error]
@@ -145,6 +148,7 @@ OK
 
 
 === TEST 4: Proxy still works with spaces in URI
+--- matrix_http1_backend: reads a downstream cosocket
 --- http_config eval: $::HttpConfig
 --- config
     location = "/a_ b_prx" {

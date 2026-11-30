@@ -7,7 +7,7 @@ $ENV{TEST_NGINX_RESOLVER} = '127.0.0.1';
 $ENV{TEST_COVERAGE} ||= 0;
 
 our $HttpConfig = qq{
-    lua_package_path "$pwd/lib/?.lua;/usr/local/share/lua/5.1/?.lua;;";
+    lua_package_path "$pwd/tests/lib/?.lua;$pwd/lib/?.lua;/usr/local/share/lua/5.1/?.lua;;";
     error_log logs/error.log debug;
 
     init_by_lua_block {
@@ -29,9 +29,10 @@ __DATA__
 --- config
     location = /a {
         content_by_lua '
+            local request = require("protocol_client").request
             local http = require "resty.curl.http"
             local httpc = http.new()
-            local res, err = httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port.."/b?a=1&b=2")
+            local res, err = request(httpc, "http://127.0.0.1:"..ngx.var.server_port.."/b?a=1&b=2")
 
             if not res then
                 ngx.log(ngx.ERR, err)
@@ -111,9 +112,10 @@ OK
 --- config
     location = /a {
         content_by_lua '
+            local request = require("protocol_client").request
             local http = require "resty.curl.http"
             local httpc = http.new()
-            local res, err = httpc:request_uri(
+            local res, err = request(httpc,
                 "http://127.0.0.1:"..ngx.var.server_port.."/b?a=1&b=2", {
                     path = "/c",
                     query = {
@@ -156,9 +158,10 @@ OK
 --- config
     location = /a {
         content_by_lua '
+            local request = require("protocol_client").request
             local http = require "resty.curl.http"
             local httpc = http.new()
-            local res, err = httpc:request_uri(
+            local res, err = request(httpc,
                 "http://127.0.0.1:"..ngx.var.server_port.."/b?a=1&b=2", {
                     path = "/c",
                     query = "a=2&b=3",
@@ -198,9 +201,10 @@ OK
 --- config
     location = /a {
         content_by_lua '
+            local request = require("protocol_client").request
             local http = require "resty.curl.http"
             local httpc = http.new()
-            local res, err = httpc:request_uri(
+            local res, err = request(httpc,
                 "http://127.0.0.1:"..ngx.var.server_port.."/b?a=1&b=2", {
                     query = "?a=2&b=3",
                 }
@@ -271,10 +275,11 @@ lua tcp socket read timed out
 --- config
     location = /a {
         content_by_lua '
+            local request = require("protocol_client").request
             for i, method in ipairs({ "POST", "PUT", "PATCH" }) do
               local http = require "resty.curl.http"
               local httpc = http.new()
-              local res, err = httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port.."/b", { method = method })
+              local res, err = request(httpc, "http://127.0.0.1:"..ngx.var.server_port.."/b", { method = method })
 
               if not res then
                   ngx.log(ngx.ERR, err)
@@ -309,9 +314,10 @@ PATCH Content-Length: 0
 --- config
     location = /a {
         content_by_lua '
+            local request = require("protocol_client").request
             local http = require "resty.curl.http"
             local httpc = http.new()
-            local res, err = httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port.."/b")
+            local res, err = request(httpc, "http://127.0.0.1:"..ngx.var.server_port.."/b")
 
             if not res then
                 ngx.log(ngx.ERR, err)
