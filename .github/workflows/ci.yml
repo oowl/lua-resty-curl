@@ -20,7 +20,10 @@ jobs:
         include:
           - build: release
           - build: debug
-            container: debian:trixie
+            container:
+              image: debian:trixie
+              # Test::Nginx starts daemonized workers and waits for their PIDs to disappear.
+              options: --init
     steps:
       - name: Install build and test dependencies
         run: |
